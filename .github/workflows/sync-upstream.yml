@@ -71,6 +71,25 @@ jobs:
             echo "Update needed"
           fi
 
+      - name: Validate required secrets
+        if: steps.check.outputs.needed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID }}
+          PAGES_PROJECT_NAME: ${{ secrets.PAGES_PROJECT_NAME }}
+          SUB_STORE_PASSWORD_VALUE: ${{ secrets.SUB_STORE_PASSWORD_VALUE }}
+        run: |
+          missing=0
+          for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID KV_NAMESPACE_ID PAGES_PROJECT_NAME SUB_STORE_PASSWORD_VALUE; do
+            if [ -z "${!v}" ]; then echo "::error::Missing required secret: $v"; missing=1; fi
+          done
+          if [ "${#SUB_STORE_PASSWORD_VALUE}" -lt 16 ]; then
+            echo "::error::SUB_STORE_PASSWORD_VALUE must be at least 16 characters"
+            missing=1
+          fi
+          exit $missing
+
       - name: Setup Node
         if: steps.check.outputs.needed == 'true'
         uses: actions/setup-node@v4
@@ -172,6 +191,7 @@ jobs:
           main = "dist/worker.js"
           compatibility_date = "2024-09-23"
           compatibility_flags = ["nodejs_compat"]
+          workers_dev = false
 
           [[kv_namespaces]]
           binding = "SUB_STORE_DATA"
@@ -183,7 +203,7 @@ jobs:
           [vars]
           SCRIPT_ENGINE = "quickjs"
           SUB_STORE_BACKEND_CUSTOM_NAME = "Workers"
-          SUB_STORE_BACKEND_CUSTOM_ICON = "https://cdn.jsdelivr.net/gh/Yu9191/sub-store-workers@main/png/cloudflare.png"
+          SUB_STORE_BACKEND_CUSTOM_ICON = "https://cdn.jsdelivr.net/gh/imm0jwr/sub-store-workers@main/png/cloudflare.png"
           TOML
           sed -i 's/^          //' wrangler.toml
           sed -i "s/__KV_ID__/${{ secrets.KV_NAMESPACE_ID }}/" wrangler.toml
@@ -198,6 +218,16 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy
 
+      - name: Set Worker backend-path secret
+        if: steps.check.outputs.needed == 'true'
+        working-directory: sub-store-workers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUB_STORE_PASSWORD_VALUE: ${{ secrets.SUB_STORE_PASSWORD_VALUE }}
+        run: |
+          printf '/%s' "$SUB_STORE_PASSWORD_VALUE" | npx wrangler secret put SUB_STORE_FRONTEND_BACKEND_PATH
+
       - name: Prepare Pages bundle
         if: steps.check.outputs.needed == 'true'
         working-directory: sub-store-workers
@@ -205,6 +235,30 @@ jobs:
           mkdir -p pages-dist
           cp dist/worker.js pages-dist/_worker.js
           cp dist/quickjs.wasm pages-dist/quickjs.wasm
+
+      - name: Configure Pages project (KV binding + backend-path secret)
+        if: steps.check.outputs.needed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PAGES_PROJECT_NAME: ${{ secrets.PAGES_PROJECT_NAME }}
+          KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID }}
+          SUB_STORE_PASSWORD_VALUE: ${{ secrets.SUB_STORE_PASSWORD_VALUE }}
+        run: |
+          PAYLOAD=$(jq -n \
+            --arg pw "/${SUB_STORE_PASSWORD_VALUE}" \
+            --arg kv "${KV_NAMESPACE_ID}" \
+            '{deployment_configs:{production:{env_vars:{SCRIPT_ENGINE:{value:"quickjs",type:"plain_text"},SUB_STORE_FRONTEND_BACKEND_PATH:{value:$pw,type:"secret_text"}},kv_namespaces:{SUB_STORE_DATA:{namespace_id:$kv}}}}}')
+          RESP=$(curl -s -X PATCH \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/${PAGES_PROJECT_NAME}" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD")
+          if [ "$(echo "$RESP" | jq -r '.success // false')" != "true" ]; then
+            echo "::error::Failed to configure Pages project: $(echo "$RESP" | jq -c '.errors // []')"
+            exit 1
+          fi
+          echo "Pages KV binding and backend-path secret configured"
 
       - name: Deploy Pages
         if: steps.check.outputs.needed == 'true'
@@ -219,52 +273,28 @@ jobs:
             --commit-message "upstream ${{ steps.upstream.outputs.version }}" \
             --commit-dirty=true
 
-      - name: Set Pages environment variables
-        if: steps.check.outputs.needed == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PAGES_PROJECT_NAME: ${{ secrets.PAGES_PROJECT_NAME }}
-        run: |
-          echo "Setting SCRIPT_ENGINE=quickjs for Pages project: ${PAGES_PROJECT_NAME}"
-          RESP=$(curl -s -X PATCH \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/${PAGES_PROJECT_NAME}" \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            -H "Content-Type: application/json" \
-            -d '{
-              "deployment_configs": {
-                "production": {
-                  "env_vars": {
-                    "SCRIPT_ENGINE": {
-                      "value": "quickjs",
-                      "type": "plain_text"
-                    }
-                  }
-                }
-              }
-            }')
-          SUCCESS=$(echo "$RESP" | jq -r '.success // false')
-          if [ "$SUCCESS" = "true" ]; then
-            echo "Pages environment variables set successfully"
-          else
-            echo "::warning::Failed to set Pages environment variables: $(echo "$RESP" | jq -r '.errors // []')"
-          fi
 
       - name: Health check
         if: steps.check.outputs.needed == 'true'
+        env:
+          PAGES_PROJECT_NAME: ${{ secrets.PAGES_PROJECT_NAME }}
+          SUB_STORE_PASSWORD_VALUE: ${{ secrets.SUB_STORE_PASSWORD_VALUE }}
         run: |
-          URL="https://sub-store-workers.${{ secrets.WORKERS_SUBDOMAIN }}.workers.dev"
-          for i in 1 2 3; do
+          BASE="https://${PAGES_PROJECT_NAME}.pages.dev"
+          ok=0
+          for i in 1 2 3 4 5; do
             sleep 10
-            CODE=$(curl -s -o /dev/null -w "%{http_code}" "$URL/")
-            echo "Attempt $i: HTTP $CODE"
-            if [ "$CODE" = "200" ] || [ "$CODE" = "302" ] || [ "$CODE" = "404" ]; then
-              echo "Worker is alive"
-              exit 0
-            fi
+            BODY=$(curl -s "${BASE}/${SUB_STORE_PASSWORD_VALUE}/api/utils/worker-status" || true)
+            KV=$(echo "$BODY" | jq -r '.data.kv.bound // false' 2>/dev/null || echo false)
+            AUTH=$(echo "$BODY" | jq -r '.data.auth.backendPathConfigured // false' 2>/dev/null || echo false)
+            echo "Attempt $i: kv.bound=$KV auth.configured=$AUTH"
+            if [ "$KV" = "true" ] && [ "$AUTH" = "true" ]; then ok=1; break; fi
           done
-          echo "Worker health check failed"
-          exit 1
+          if [ "$ok" != "1" ]; then echo "::error::Authenticated worker-status check failed"; exit 1; fi
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/api/utils/worker-status")
+          echo "Unauthenticated status code: $CODE"
+          if [ "$CODE" != "401" ]; then echo "::error::Management API is not protected (expected 401)"; exit 1; fi
+          echo "Health check passed"
 
       - name: Write job summary
         if: always() && steps.check.outputs.needed == 'true'
