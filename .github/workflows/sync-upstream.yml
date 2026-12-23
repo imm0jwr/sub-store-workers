@@ -77,11 +77,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID }}
-          PAGES_PROJECT_NAME: ${{ secrets.PAGES_PROJECT_NAME }}
           SUB_STORE_PASSWORD_VALUE: ${{ secrets.SUB_STORE_PASSWORD_VALUE }}
         run: |
           missing=0
-          for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID KV_NAMESPACE_ID PAGES_PROJECT_NAME SUB_STORE_PASSWORD_VALUE; do
+          for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID KV_NAMESPACE_ID SUB_STORE_PASSWORD_VALUE; do
             if [ -z "${!v}" ]; then echo "::error::Missing required secret: $v"; missing=1; fi
           done
           if [ "${#SUB_STORE_PASSWORD_VALUE}" -lt 16 ]; then
@@ -228,59 +227,15 @@ jobs:
         run: |
           printf '/%s' "$SUB_STORE_PASSWORD_VALUE" | npx wrangler secret put SUB_STORE_FRONTEND_BACKEND_PATH
 
-      - name: Prepare Pages bundle
-        if: steps.check.outputs.needed == 'true'
-        working-directory: sub-store-workers
-        run: |
-          mkdir -p pages-dist
-          cp dist/worker.js pages-dist/_worker.js
-          cp dist/quickjs.wasm pages-dist/quickjs.wasm
 
-      - name: Configure Pages project (KV binding + backend-path secret)
-        if: steps.check.outputs.needed == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PAGES_PROJECT_NAME: ${{ secrets.PAGES_PROJECT_NAME }}
-          KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID }}
-          SUB_STORE_PASSWORD_VALUE: ${{ secrets.SUB_STORE_PASSWORD_VALUE }}
-        run: |
-          PAYLOAD=$(jq -n \
-            --arg pw "/${SUB_STORE_PASSWORD_VALUE}" \
-            --arg kv "${KV_NAMESPACE_ID}" \
-            '{deployment_configs:{production:{env_vars:{SCRIPT_ENGINE:{value:"quickjs",type:"plain_text"},SUB_STORE_FRONTEND_BACKEND_PATH:{value:$pw,type:"secret_text"}},kv_namespaces:{SUB_STORE_DATA:{namespace_id:$kv}}}}}')
-          RESP=$(curl -s -X PATCH \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/${PAGES_PROJECT_NAME}" \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            -H "Content-Type: application/json" \
-            -d "$PAYLOAD")
-          if [ "$(echo "$RESP" | jq -r '.success // false')" != "true" ]; then
-            echo "::error::Failed to configure Pages project: $(echo "$RESP" | jq -c '.errors // []')"
-            exit 1
-          fi
-          echo "Pages KV binding and backend-path secret configured"
-
-      - name: Deploy Pages
-        if: steps.check.outputs.needed == 'true'
-        working-directory: sub-store-workers
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          npx wrangler pages deploy pages-dist \
-            --project-name "${{ secrets.PAGES_PROJECT_NAME }}" \
-            --branch main \
-            --commit-message "upstream ${{ steps.upstream.outputs.version }}" \
-            --commit-dirty=true
 
 
       - name: Health check
         if: steps.check.outputs.needed == 'true'
         env:
-          PAGES_PROJECT_NAME: ${{ secrets.PAGES_PROJECT_NAME }}
           SUB_STORE_PASSWORD_VALUE: ${{ secrets.SUB_STORE_PASSWORD_VALUE }}
         run: |
-          BASE="https://${PAGES_PROJECT_NAME}.pages.dev"
+          BASE="https://subapi.forg.cc.cd"
           ok=0
           for i in 1 2 3 4 5; do
             sleep 10
