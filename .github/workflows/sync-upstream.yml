@@ -239,7 +239,10 @@ jobs:
           ok=0
           for i in 1 2 3 4 5; do
             sleep 10
-            BODY=$(curl -s "${BASE}/${SUB_STORE_PASSWORD_VALUE}/api/utils/worker-status" || true)
+            RESP=$(curl -s -w "\n%{http_code}" -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" "${BASE}/${SUB_STORE_PASSWORD_VALUE}/api/utils/worker-status" || true)
+            CODE=$(echo "$RESP" | tail -n1)
+            BODY=$(echo "$RESP" | sed '$d')
+            echo "HTTP $CODE body-head: $(echo "$BODY" | head -c 200)"
             KV=$(echo "$BODY" | jq -r '.data.kv.bound // false' 2>/dev/null || echo false)
             AUTH=$(echo "$BODY" | jq -r '.data.auth.backendPathConfigured // false' 2>/dev/null || echo false)
             echo "Attempt $i: kv.bound=$KV auth.configured=$AUTH"
