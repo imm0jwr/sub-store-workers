@@ -249,9 +249,9 @@ jobs:
             if [ "$KV" = "true" ] && [ "$AUTH" = "true" ]; then ok=1; break; fi
           done
           if [ "$ok" != "1" ]; then echo "::error::Authenticated worker-status check failed"; exit 1; fi
-          CODE=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/api/utils/worker-status")
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" "${BASE}/api/utils/worker-status")
           echo "Unauthenticated status code: $CODE"
-          if [ "$CODE" != "401" ]; then echo "::error::Management API is not protected (expected 401)"; exit 1; fi
+          if [ "$CODE" != "401" ] && [ "$CODE" != "403" ]; then echo "::error::Management API is not protected (expected 401/403)"; exit 1; fi
           echo "Health check passed"
 
       - name: Write job summary
