@@ -39,7 +39,9 @@ import {
 
 // CORS 响应头。集中在一处，便于后续从 '*' 收紧为白名单时单点修改
 // （上游 2.38.x 起默认已不再是 '*'，见 ../Sub-Store/backend/src/utils/cors.js）
-const CORS_HEADERS = { 'Access-Control-Allow-Origin': '*' };
+const CORS_HEADERS = {
+    'Access-Control-Allow-Origin': 'https://sub.forg.cc.cd',
+};
 
 /**
  * 统一构造 `{ status: 'failed', message }` 形态的 JSON 失败响应。
