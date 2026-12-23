@@ -237,21 +237,27 @@ const peggyPrecompilePlugin = {
                         format: 'commonjs',
                     });
 
-                    // 构建替代模块
-                    const contents = `
-let parser;
-export default function getParser() {
-    if (!parser) {
-        parser = (function() {
+                    // 保留原始模块（辅助函数与具名导出，如 setLoonInterfaceOption），
+                    // 仅把运行时 peggy.generate 换成预编译解析器，
+                    // 这样上游在文法里通过 options 传入的辅助函数仍能工作。
+                    const precompiled = `(function() {
             var module = { exports: {} };
             var exports = module.exports;
             ${parserSource}
             return module.exports;
-        })();
-    }
-    return parser;
-}
-`;
+        })()`;
+                    let contents = source
+                        .replace(/^import peggy from 'peggy';\n/m, '')
+                        .replace(
+                            'const generated = peggy.generate(grammars);',
+                            `const generated = ${precompiled};`,
+                        );
+                    if (contents.includes('peggy.generate')) {
+                        console.error(
+                            `[peggy-precompile] Unexpected peggy.generate usage in ${path.basename(args.path)}`,
+                        );
+                        return null;
+                    }
                     console.log(
                         `[peggy-precompile] Pre-compiled: ${path.basename(args.path)}`,
                     );
